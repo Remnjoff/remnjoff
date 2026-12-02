@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="referrer" content="no-referrer">
   <meta name="theme-color" content="#121212">
   <title>Монитор Рынка</title>
   <link rel="manifest" href="manifest.json">
@@ -76,9 +77,9 @@
   </div>
 
   <div class="card">
-    <div class="label">Доллар США (Курс ЦБ / Межбанк)</div>
+    <div class="label">Доллар США (ЦБ РФ)</div>
     <div class="value" id="usd-cbr">Загрузка...</div>
-    <div class="note" id="usd-note">Актуальный курс USD/RUB</div>
+    <div class="note" id="usd-note">Официальный курс Центробанка</div>
   </div>
 
   <div class="card">
@@ -92,29 +93,10 @@
   <script>
     const TROY_OUNCE_GRAMS = 31.1034768;
 
-    // Загрузка JSON через цепочку бесплатных шлюзов, если прямой ответ содержит HTML-заглушку
-    async function fetchSmartJson(targetUrl) {
-      const urls = [
-        targetUrl,
-        'https://allorigins.win' + encodeURIComponent(targetUrl),
-        'https://codetabs.com' + encodeURIComponent(targetUrl)
-      ];
-
-      let lastErr = 'Сервер недоступен';
-      for (const u of urls) {
-        try {
-          const res = await fetch(u);
-          if (!res.ok) continue;
-          const text = await res.text();
-          // Проверяем, что пришел именно JSON, а не HTML-заглушка <!DOCTYPE html>
-          if (text.trim().startsWith('{')) {
-            return JSON.parse(text);
-          }
-        } catch (e) {
-          lastErr = e.message;
-        }
-      }
-      throw new Error(lastErr);
+    async function fetchDirect(url) {
+      const res = await fetch(url, { referrerPolicy: 'no-referrer' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return await res.json();
     }
 
     function extractMoexPrice(data, fields) {
@@ -134,7 +116,7 @@
 
       // 1. RUSFAR
       try {
-        const rusfarData = await fetchSmartJson('https://moex.com');
+        const rusfarData = await fetchDirect('https://moex.com');
         const val = extractMoexPrice(rusfarData, ['CURRENTVALUE', 'LASTVALUE']);
         const el = document.getElementById('rusfar');
         el.classList.remove('error');
@@ -143,43 +125,36 @@
       } catch (err) {
         const el = document.getElementById('rusfar');
         el.classList.add('error');
-        el.innerText = 'Нет связи с MOEX';
-        document.getElementById('rusfar-note').innerText = 'Попробуйте обновить через минуту';
+        el.innerText = 'Ошибка MOEX';
+        document.getElementById('rusfar-note').innerText = err.message;
       }
 
-      // 2. Курс доллара (сначала пробуем ЦБ РФ, если не пускает — резервный открытый источник)
+      // 2. Официальный курс доллара ЦБ РФ
       try {
-        try {
-          const cbrData = await fetchSmartJson('https://cbr-xml-daily.ru');
-          usdRate = cbrData.Valute.USD.Value;
-          const usdPrev = cbrData.Valute.USD.Previous;
-          const diff = usdRate - usdPrev;
-          const sign = diff >= 0 ? '+' : '';
-          document.getElementById('usd-note').innerText = `Официальный ЦБ РФ (${sign}${diff.toFixed(2)} ₽)`;
-        } catch (e) {
-          const fallbackRes = await fetch('https://er-api.com');
-          const fallbackData = await fallbackRes.json();
-          usdRate = fallbackData.rates.RUB;
-          document.getElementById('usd-note').innerText = 'Международный межбанковский курс';
-        }
+        const cbrData = await fetchDirect('https://cbr-xml-daily.ru');
+        usdRate = cbrData.Valute.USD.Value;
+        const usdPrev = cbrData.Valute.USD.Previous;
+        const diff = usdRate - usdPrev;
+        const sign = diff >= 0 ? '+' : '';
         const el = document.getElementById('usd-cbr');
         el.classList.remove('error');
         el.innerText = `${usdRate.toFixed(2)} ₽`;
+        document.getElementById('usd-note').innerText = `Изменение за день: ${sign}${diff.toFixed(2)} ₽`;
       } catch (err) {
         const el = document.getElementById('usd-cbr');
         el.classList.add('error');
-        el.innerText = 'Ошибка загрузки';
+        el.innerText = 'Ошибка ЦБ РФ';
         document.getElementById('usd-note').innerText = err.message;
       }
 
       // 3. Золото MOEX в USD
       try {
-        const goldData = await fetchSmartJson('https://moex.com');
+        const goldData = await fetchDirect('https://moex.com');
         const goldRubGram = extractMoexPrice(goldData, ['LAST', 'LCLOSEPRICE', 'WAPRICE']);
 
         let calcUsd = usdRate;
         try {
-          const usdMoexData = await fetchSmartJson('https://moex.com');
+          const usdMoexData = await fetchDirect('https://moex.com');
           const moexVal = extractMoexPrice(usdMoexData, ['LAST', 'LCLOSEPRICE']);
           if (moexVal) calcUsd = moexVal;
         } catch (e) {}
@@ -197,8 +172,8 @@
       } catch (err) {
         const el = document.getElementById('gold-usd');
         el.classList.add('error');
-        el.innerText = 'Нет связи с MOEX';
-        document.getElementById('gold-note').innerText = 'Попробуйте обновить через минуту';
+        el.innerText = 'Ошибка MOEX';
+        document.getElementById('gold-note').innerText = err.message;
       }
 
       const now = new Date().toLocaleTimeString('ru-RU');
