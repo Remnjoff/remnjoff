@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="theme-color" content="#121212">
+  <title>Монитор Рынка</title>
+  <link rel="manifest" href="manifest.json">
+  <style>
+    * { box-sizing: border-box; }
+    :root {
+      --bg: #121212;
+      --card: #1e1e1e;
+      --text: #ffffff;
+      --sub: #9e9e9e;
+      --accent: #00e676;
+      --gold: #ffd54f;
+      --err: #ff5252;
+    }
+    body {
+      margin: 0;
+      padding: 20px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background-color: var(--bg);
+      color: var(--text);
+      display: flex;
+      flex-direction: column;
+      min-height: 95vh;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 20px;
+    }
+    h1 { font-size: 22px; margin: 0; }
+    button {
+      background: #2c2c2c;
+      color: var(--text);
+      border: 1px solid #3d3d3d;
+      padding: 10px 16px;
+      border-radius: 10px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    button:active { background: #3d3d3d; }
+    .card {
+      background: var(--card);
+      border-radius: 16px;
+      padding: 20px;
+      margin-bottom: 16px;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.3);
+    }
+    .label { font-size: 14px; color: var(--sub); margin-bottom: 6px; }
+    .value { font-size: 32px; font-weight: 700; color: var(--accent); }
+    .value.gold { color: var(--gold); }
+    .value.error { color: var(--err); font-size: 20px; }
+    .note { font-size: 13px; color: var(--sub); margin-top: 8px; line-height: 1.4; }
+    .status { text-align: center; font-size: 12px; color: var(--sub); margin-top: auto; padding-top: 16px; }
+  </style>
+</head>
+<body>
+
+  <header>
+    <h1>Рынок РФ</h1>
+    <button onclick="fetchAllData()">Обновить</button>
+  </header>
+
+  <div class="card">
+    <div class="label">Ставка RUSFAR (Overnight)</div>
+    <div class="value" id="rusfar">Загрузка...</div>
+    <div class="note" id="rusfar-note">Индекс денежного рынка Мосбиржи</div>
+  </div>
+
+  <div class="card">
+    <div class="label">Доллар США (ЦБ РФ)</div>
+    <div class="value" id="usd-cbr">Загрузка...</div>
+    <div class="note" id="usd-note">Официальный курс Центробанка</div>
+  </div>
+
+  <div class="card">
+    <div class="label">Золото (MOEX в USD)</div>
+    <div class="value gold" id="gold-usd">Загрузка...</div>
+    <div class="note" id="gold-note">Пересчет за тройскую унцию (31.1 г)</div>
+  </div>
+
+  <div class="status" id="updated">Ожидание данных...</div>
+
+  <script>
+    const TROY_OUNCE_GRAMS = 31.1034768;
+
+    // Прямой JSONP-запрос к MOEX (работает даже локально без CORS-ошибок)
+    function fetchMoexJsonp(url) {
+      return new Promise((resolve, reject) => {
+        const cbName = 'moex_cb_' + Math.random().toString(36).substring(2, 9);
+        const script = document.createElement('script');
+        const timeout = setTimeout(() => {
+          cleanup();
+          reject(new Error('Нет ответа от MOEX (проверьте интернет или отключите VPN)'));
+        }, 8000);
+
+        function cleanup() {
+          clearTimeout(timeout);
+          delete window[cbName];
+          if (script.parentNode) script.parentNode.removeChild(script);
+        }
+
+        window[cbName] = function(data) {
+          cleanup();
+          resolve(data);
+        };
+
+        script.onerror = function() {
+          cleanup();
+          reject(new Error('Сервер MOEX недоступен (возможно, включен VPN)'));
+        };
+
+        const sep = url.includes('?') ? '&' : '?';
+        script.src = `${url}${sep}callback=${cbName}`;
+        document.body.appendChild(script);
+      });
+    }
+
+    // Прямой JSONP-запрос к зеркалу ЦБ РФ
+    function fetchCbrJsonp() {
+      return new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        const timeout = setTimeout(() => {
+          cleanup();
+          reject(new Error('Нет ответа от ЦБ РФ (отключите VPN)'));
+        }, 8000);
+
+        function cleanup() {
+          clearTimeout(timeout);
+          if (script.parentNode) script.parentNode.removeChild(script);
+        }
+
+        window.CBR_XML_Daily_Ru = function(data) {
+          cleanup();
+          resolve(data);
+        };
+
+        script.onerror = function() {
+          cleanup();
+          reject(new Error('Сервер ЦБ РФ недоступен (возможно, включен VPN)'));
+        };
+
+        script.src = 'https://cbr-xml-daily.ru' + Date.now();
+        document.body.appendChild(script);
+      });
+    }
+
+    function extractMoexPrice(data, fields) {
+      if (!data || !data.marketdata || !data.marketdata.data || !data.marketdata.data[0]) return null;
+      const cols = data.marketdata.columns;
+      const row = data.marketdata.data[0];
+      for (const field of fields) {
+        const idx = cols.indexOf(field);
+        if (idx !== -1 && row[idx] !== null) return row[idx];
+      }
+      return null;
+    }
+
+    async function fetchAllData() {
+      document.getElementById('updated').innerText = 'Обновление...';
+      let usdCbr = null;
+
+      // 1. RUSFAR
+      try {
+        const rusfarData = await fetchMoexJsonp('https://moex.com');
+        const val = extractMoexPrice(rusfarData, ['CURRENTVALUE', 'LASTVALUE']);
+        const el = document.getElementById('rusfar');
+        el.classList.remove('error');
+        el.innerText = val ? `${val.toFixed(2)}%` : 'Нет данных';
+        document.getElementById('rusfar-note').innerText = 'Индекс денежного рынка Мосбиржи';
+      } catch (err) {
+        const el = document.getElementById('rusfar');
+        el.classList.add('error');
+        el.innerText = 'Ошибка загрузки';
+        document.getElementById('rusfar-note').innerText = err.message;
+      }
+
+      // 2. Доллар ЦБ РФ
+      try {
+        const cbrData = await fetchCbrJsonp();
+        usdCbr = cbrData.Valute.USD.Value;
+        const usdPrev = cbrData.Valute.USD.Previous;
+        const diff = usdCbr - usdPrev;
+        const sign = diff >= 0 ? '+' : '';
+        const el = document.getElementById('usd-cbr');
+        el.classList.remove('error');
+        el.innerText = `${usdCbr.toFixed(2)} ₽`;
+        document.getElementById('usd-note').innerText = `Изменение за день: ${sign}${diff.toFixed(2)} ₽`;
+      } catch (err) {
+        const el = document.getElementById('usd-cbr');
+        el.classList.add('error');
+        el.innerText = 'Ошибка загрузки';
+        document.getElementById('usd-note').innerText = err.message;
+      }
+
+      // 3. Золото MOEX в USD
+      try {
+        const goldData = await fetchMoexJsonp('https://moex.com');
+        const goldRubGram = extractMoexPrice(goldData, ['LAST', 'LCLOSEPRICE', 'WAPRICE']);
+
+        let usdRate = usdCbr;
+        try {
+          const usdMoexData = await fetchMoexJsonp('https://moex.com');
+          const moexVal = extractMoexPrice(usdMoexData, ['LAST', 'LCLOSEPRICE']);
+          if (moexVal) usdRate = moexVal;
+        } catch (e) {}
+
+        const el = document.getElementById('gold-usd');
+        if (goldRubGram && usdRate) {
+          el.classList.remove('error');
+          const goldUsdOunce = (goldRubGram * TROY_OUNCE_GRAMS) / usdRate;
+          el.innerText = `$${goldUsdOunce.toFixed(2)}`;
+          document.getElementById('gold-note').innerText = `${goldRubGram.toFixed(2)} ₽/г • По курсу ${usdRate.toFixed(2)} ₽/$`;
+        } else {
+          el.classList.add('error');
+          el.innerText = 'Нет торгов';
+        }
+      } catch (err) {
+        const el = document.getElementById('gold-usd');
+        el.classList.add('error');
+        el.innerText = 'Ошибка загрузки';
+        document.getElementById('gold-note').innerText = err.message;
+      }
+
+      const now = new Date().toLocaleTimeString('ru-RU');
+      document.getElementById('updated').innerText = `Обновлено в ${now}`;
+    }
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('sw.js').catch(() => {});
+    }
+
+    fetchAllData();
+    setInterval(fetchAllData, 60000);
+  </script>
+</body>
+</html>
