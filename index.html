@@ -92,67 +92,6 @@
   <script>
     const TROY_OUNCE_GRAMS = 31.1034768;
 
-    // Прямой JSONP-запрос к MOEX (работает даже локально без CORS-ошибок)
-    function fetchMoexJsonp(url) {
-      return new Promise((resolve, reject) => {
-        const cbName = 'moex_cb_' + Math.random().toString(36).substring(2, 9);
-        const script = document.createElement('script');
-        const timeout = setTimeout(() => {
-          cleanup();
-          reject(new Error('Нет ответа от MOEX (проверьте интернет или отключите VPN)'));
-        }, 8000);
-
-        function cleanup() {
-          clearTimeout(timeout);
-          delete window[cbName];
-          if (script.parentNode) script.parentNode.removeChild(script);
-        }
-
-        window[cbName] = function(data) {
-          cleanup();
-          resolve(data);
-        };
-
-        script.onerror = function() {
-          cleanup();
-          reject(new Error('Сервер MOEX недоступен (возможно, включен VPN)'));
-        };
-
-        const sep = url.includes('?') ? '&' : '?';
-        script.src = `${url}${sep}callback=${cbName}`;
-        document.body.appendChild(script);
-      });
-    }
-
-    // Прямой JSONP-запрос к зеркалу ЦБ РФ
-    function fetchCbrJsonp() {
-      return new Promise((resolve, reject) => {
-        const script = document.createElement('script');
-        const timeout = setTimeout(() => {
-          cleanup();
-          reject(new Error('Нет ответа от ЦБ РФ (отключите VPN)'));
-        }, 8000);
-
-        function cleanup() {
-          clearTimeout(timeout);
-          if (script.parentNode) script.parentNode.removeChild(script);
-        }
-
-        window.CBR_XML_Daily_Ru = function(data) {
-          cleanup();
-          resolve(data);
-        };
-
-        script.onerror = function() {
-          cleanup();
-          reject(new Error('Сервер ЦБ РФ недоступен (возможно, включен VPN)'));
-        };
-
-        script.src = 'https://cbr-xml-daily.ru' + Date.now();
-        document.body.appendChild(script);
-      });
-    }
-
     function extractMoexPrice(data, fields) {
       if (!data || !data.marketdata || !data.marketdata.data || !data.marketdata.data[0]) return null;
       const cols = data.marketdata.columns;
@@ -168,9 +107,11 @@
       document.getElementById('updated').innerText = 'Обновление...';
       let usdCbr = null;
 
-      // 1. RUSFAR
+      // 1. RUSFAR (прямой запрос к MOEX)
       try {
-        const rusfarData = await fetchMoexJsonp('https://moex.com');
+        const res = await fetch('https://moex.com');
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const rusfarData = await res.json();
         const val = extractMoexPrice(rusfarData, ['CURRENTVALUE', 'LASTVALUE']);
         const el = document.getElementById('rusfar');
         el.classList.remove('error');
@@ -180,12 +121,14 @@
         const el = document.getElementById('rusfar');
         el.classList.add('error');
         el.innerText = 'Ошибка загрузки';
-        document.getElementById('rusfar-note').innerText = err.message;
+        document.getElementById('rusfar-note').innerText = 'Детали: ' + err.message;
       }
 
-      // 2. Доллар ЦБ РФ
+      // 2. Официальный курс доллара ЦБ РФ (прямой запрос)
       try {
-        const cbrData = await fetchCbrJsonp();
+        const res = await fetch('https://cbr-xml-daily.ru');
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const cbrData = await res.json();
         usdCbr = cbrData.Valute.USD.Value;
         const usdPrev = cbrData.Valute.USD.Previous;
         const diff = usdCbr - usdPrev;
@@ -198,19 +141,24 @@
         const el = document.getElementById('usd-cbr');
         el.classList.add('error');
         el.innerText = 'Ошибка загрузки';
-        document.getElementById('usd-note').innerText = err.message;
+        document.getElementById('usd-note').innerText = 'Детали: ' + err.message;
       }
 
-      // 3. Золото MOEX в USD
+      // 3. Золото MOEX в USD (прямой запрос)
       try {
-        const goldData = await fetchMoexJsonp('https://moex.com');
+        const resGold = await fetch('https://moex.com');
+        if (!resGold.ok) throw new Error('HTTP ' + resGold.status);
+        const goldData = await resGold.json();
         const goldRubGram = extractMoexPrice(goldData, ['LAST', 'LCLOSEPRICE', 'WAPRICE']);
 
         let usdRate = usdCbr;
         try {
-          const usdMoexData = await fetchMoexJsonp('https://moex.com');
-          const moexVal = extractMoexPrice(usdMoexData, ['LAST', 'LCLOSEPRICE']);
-          if (moexVal) usdRate = moexVal;
+          const resUsd = await fetch('https://moex.com');
+          if (resUsd.ok) {
+            const usdMoexData = await resUsd.json();
+            const moexVal = extractMoexPrice(usdMoexData, ['LAST', 'LCLOSEPRICE']);
+            if (moexVal) usdRate = moexVal;
+          }
         } catch (e) {}
 
         const el = document.getElementById('gold-usd');
@@ -227,7 +175,7 @@
         const el = document.getElementById('gold-usd');
         el.classList.add('error');
         el.innerText = 'Ошибка загрузки';
-        document.getElementById('gold-note').innerText = err.message;
+        document.getElementById('gold-note').innerText = 'Детали: ' + err.message;
       }
 
       const now = new Date().toLocaleTimeString('ru-RU');
